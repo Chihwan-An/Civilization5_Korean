@@ -69,8 +69,10 @@ dlc_sources() {
     local IFS=':'; for r in $CIV5KO_EXTRA_SRC; do [ -d "$r" ] && roots+=("$r"); done
   fi
   [ ${#roots[@]} -gt 0 ] || return 0
+  # 폴더명은 Assets/DLC/ 아래 상대 경로 (예: DLC_01, Expansion, Expansion/DLC/DLC_01 ← 신과 왕용 DLC 텍스트)
   find "${roots[@]}" -type d -ipath '*/Assets/DLC/*/Gameplay/XML/Text/KO_KR' 2>/dev/null | while IFS= read -r d; do
-    printf '%s\t%s\n' "$(printf '%s' "$d" | sed -E 's#.*/[Aa]ssets/DLC/([^/]+)/.*#\1#')" "$d"
+    local top="${d%/*/*/*/*}"
+    printf '%s\t%s\n' "${top#*/[Aa]ssets/DLC/}" "$d"
   done
 }
 

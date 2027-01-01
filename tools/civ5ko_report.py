@@ -124,16 +124,29 @@ ko_base = [p for p in (child(nt, "KO_KR"), os.path.join(nt, "Korean.xml")) if p 
 line("본편", [child(nt, "EN_US"), os.path.join(nt, "English.xml")], ko_base,
      os.path.join(CACHE, "Localization-Merged.db"))
 dlc_root = os.path.join(ASSETS, "DLC")
-for d in sorted(os.listdir(dlc_root)):
-    full = os.path.join(dlc_root, d)
-    text = os.path.join(full, "Gameplay/XML/Text")
-    if not os.path.isdir(text):
+
+
+def pkg_up(d):
+    """가장 가까운 상위 .Civ5Pkg 이름 (신과 왕 안의 DLC 텍스트는 신과 왕 패키지에 속함)."""
+    while len(d) > len(dlc_root):
+        n = pkg_name(d)
+        if n:
+            return n
+        d = os.path.dirname(d)
+    return None
+
+
+for dp, dirs, _ in sorted(os.walk(dlc_root)):
+    dirs.sort()
+    if not dp.replace("\\", "/").endswith("Gameplay/XML/Text"):
         continue
-    en_dir, ko_dir = child(text, "en_US"), child(text, "KO_KR")
+    en_dir, ko_dir = child(dp, "en_US"), child(dp, "KO_KR")
     if not en_dir:
         continue
-    name = pkg_name(full) or d
-    line(f"{d} ({name})", [en_dir], [ko_dir] if ko_dir else [], os.path.join(CACHE, f"Localization-{name}.db"))
+    full = os.path.dirname(os.path.dirname(os.path.dirname(dp)))
+    rel = os.path.relpath(full, dlc_root)
+    name = pkg_up(full) or rel
+    line(f"{rel} ({name})", [en_dir], [ko_dir] if ko_dir else [], os.path.join(CACHE, f"Localization-{name}.db"))
 print()
 print("- 표에 없는 DLC는 이 Mac에 설치되지 않은 것입니다.")
 print("- '영어 그대로': 한국어 값이 영어 원문과 똑같은 키(고유명사 등 의도된 경우 포함).")
