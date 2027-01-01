@@ -6,7 +6,12 @@
 #   ./civ5-ko.sh install            # 설치 (백업 + manifest 기록)
 #   ./civ5-ko.sh verify             # manifest 기준 설치 상태 확인
 #   ./civ5-ko.sh restore            # 백업으로 원상 복구
+#   ./civ5-ko.sh reinstall          # restore 후 install (DLC depot을 새로 받았을 때)
+#   ./civ5-ko.sh report             # 본편/DLC별 번역 커버리지와 게임 로딩 여부 표 (python3 필요)
+#   ./civ5-ko.sh fingerprint        # 멀티플레이 참가자끼리 비교할 패치 구성 해시
 # 번역: Steam 공식 Windows 한국어 depot (download_depot 8930 16881)
+#       DLC: 받아 둔 depot 중 Assets/DLC/<폴더>/Gameplay/XML/Text/KO_KR 가 있는 것 (DETAILS.md 참고)
+#       CIV5KO_EXTRA_SRC="경로1:경로2" 로 다른 폴더(같은 구조)를 추가 소스로 지정 가능
 # 폰트: github.com/youknowone/macciv5-ko 의 한글 DDS 비트맵 폰트 (이 스크립트 옆 macciv5-ko/font 또는 font/)
 set -euo pipefail
 
@@ -52,6 +57,22 @@ find_depot() {
   done
   return 1
 }
+# 받아 둔 depot(+추가 소스)에서 DLC 한국어 폴더 찾기: "DLC폴더명<TAB>KO_KR경로" 출력
+dlc_sources() {
+  local roots=() r d
+  for r in \
+    "$HOME/Library/Application Support/Steam/Steam.AppBundle/Steam/Contents/MacOS/steamapps/content/app_8930" \
+    "$HOME/Library/Application Support/Steam/steamapps/content/app_8930"; do
+    [ -d "$r" ] && roots+=("$r")
+  done
+  if [ -n "${CIV5KO_EXTRA_SRC:-}" ]; then
+    local IFS=':'; for r in $CIV5KO_EXTRA_SRC; do [ -d "$r" ] && roots+=("$r"); done
+  fi
+  [ ${#roots[@]} -gt 0 ] || return 0
+  find "${roots[@]}" -type d -ipath '*/Assets/DLC/*/Gameplay/XML/Text/KO_KR' 2>/dev/null | while IFS= read -r d; do
+    printf '%s\t%s\n' "$(printf '%s' "$d" | sed -E 's#.*/[Aa]ssets/DLC/([^/]+)/.*#\1#')" "$d"
+  done
+}
 
 APP="$(find_app)" || die "Civilization V.app 을 찾지 못했습니다. Steam에서 설치했는지 확인하세요."
 C="$APP/Contents"
@@ -81,6 +102,11 @@ check() {
     [ -s "$FONT_SRC/assets/UI/Fonts/Tw Cent MT/TwCenMT$s.ggxml" ] || die "폰트 누락: TwCenMT$s.ggxml"
   done
   log "번역 XML ${n}개, 폰트 18개 확인 완료"
+  local dn dsrc
+  while IFS=$'\t' read -r dn dsrc; do
+    if [ -d "$A/DLC/$dn" ]; then log "DLC 한국어 소스: $dn ($(find "$dsrc" -type f -iname '*.xml' | wc -l | tr -d ' ')개) ← $dsrc"
+    else log "DLC 한국어 소스: $dn (게임에 이 DLC 미설치 → 설치 안 함)"; fi
+  done < <(dlc_sources)
   [ -f "$CONFIG_INI" ] && log "config.ini Language: $(sed -n 's/^Language = //p' "$CONFIG_INI")" || log "config.ini 없음 (게임을 한 번 실행해야 생성됨)"
 }
 
@@ -100,7 +126,7 @@ put() { # put SRC DST : 기존 파일은 백업 후 교체, 새 파일은 added 
 
 install() {
   check
-  if [ -f "$MANIFEST" ] && [ $DRY -eq 0 ]; then die "이미 설치됨. 다시 설치하려면 먼저 restore 하세요."; fi
+  if [ -f "$MANIFEST" ] && [ $DRY -eq 0 ]; then die "이미 설치됨. DLC 번역을 새로 받았다면: ./civ5-ko.sh reinstall"; fi
   TMP=$(mktemp -d)
   trap 'rm -rf "$TMP"' EXIT
   if [ $DRY -eq 0 ]; then
@@ -133,7 +159,31 @@ install() {
     put "$f" "$FD/Ko$(basename "$f")"
   done
 
-  # 3) config.ini: Language = ko_KR (해당 한 줄만)
+  # 3) DLC 번역: 게임이 DLC 패키지(.Civ5Pkg)의 TextData 파일명을 Text/ 아래 모든 언어 폴더에서 읽으므로
+  #    영어(en_US) 파일과 같은 이름·같은 하위 경로의 한국어 XML만 Text/KO_KR/ 에 추가한다.
+  #    .Civ5Pkg, GameData, Lua, 실행 파일 등 텍스트 외 파일은 복사하지 않는다.
+  local dn dsrc dst en f rel nok nskip seen=" "
+  while IFS=$'\t' read -r dn dsrc; do
+    case "$seen" in *" $dn "*) log "DLC $dn: 중복 소스 무시 ($dsrc)"; continue;; esac
+    dst="$A/DLC/$dn/Gameplay/XML/Text"
+    [ -d "$dst" ] || { log "DLC $dn: 게임에 미설치 → 건너뜀"; continue; }
+    en=$(find "$dst" -maxdepth 1 -type d -iname en_us | head -1)
+    [ -n "$en" ] || { log "DLC $dn: 영어 텍스트 폴더 없음 → 건너뜀"; continue; }
+    seen="$seen$dn "; nok=0; nskip=0
+    while IFS= read -r f; do
+      rel="${f#$dsrc/}"
+      if [ ! -e "$en/$rel" ]; then log "  제외(영어 짝 없음): $dn/$rel"; nskip=$((nskip+1)); continue; fi
+      xmllint --noout "$f" 2>/dev/null || die "XML 문법 오류: $f"
+      if grep -q -e UseExtendedFont -e FontName "$f"; then
+        mkdir -p "$TMP/dlc/$dn/$(dirname "$rel")"
+        sed -e '/UseExtendedFont/d' -e '/FontName/d' "$f" > "$TMP/dlc/$dn/$rel"; f="$TMP/dlc/$dn/$rel"
+      fi
+      put "$f" "$dst/KO_KR/$rel"; nok=$((nok+1))
+    done < <(find "$dsrc" -type f -iname '*.xml')
+    log "DLC $dn: 한국어 XML ${nok}개, 제외 ${nskip}개"
+  done < <(dlc_sources)
+
+  # 4) config.ini: Language = ko_KR (해당 한 줄만)
   if [ -f "$CONFIG_INI" ]; then
     if [ $DRY -eq 1 ]; then log "[dry-run] modified  config.ini: Language = $(sed -n 's/^Language = //p' "$CONFIG_INI") -> ko_KR"
     else
@@ -164,21 +214,40 @@ restore() {
   local kind p o n
   while IFS=$'\t' read -r kind p o n; do
     case "$kind" in
-      added)    [ $DRY -eq 1 ] && log "[dry-run] delete $p" || rm -f "$p" ;;
+      added)    if [ $DRY -eq 1 ]; then log "[dry-run] delete $p"
+                else rm -f "$p"; local d; d=$(dirname "$p")   # 비게 된 상위 폴더만 제거 (rmdir 은 빈 폴더만 지움)
+                  while [ "${#d}" -gt "${#A}" ] && rmdir "$d" 2>/dev/null; do d=$(dirname "$d"); done
+                fi ;;
       modified) [ $DRY -eq 1 ] && log "[dry-run] restore $p" || cp -p "$STATE_DIR/files/${p#/}" "$p" ;;
       config)   [ $DRY -eq 1 ] && log "[dry-run] Language = en_US" || sed -i '' 's/^Language = .*/Language = en_US/' "$p" ;;
     esac
   done < "$MANIFEST"
   [ $DRY -eq 1 ] && return
-  rmdir "$NT/KO_KR/LeaderDialog" "$NT/KO_KR/Modding" "$NT/KO_KR/Victory" "$NT/KO_KR" 2>/dev/null || true
   mv "$STATE_DIR" "$STATE_DIR.restored-$(date +%Y%m%d%H%M%S)"
   log "복구 완료"
+}
+
+fingerprint() { # 설치된 파일의 (상대 경로, SHA-256) 목록을 정렬해 해시 → 참가자끼리 같으면 패치 구성이 같음
+  [ -f "$MANIFEST" ] || die "manifest 없음 (설치되지 않음)"
+  local list; list=$(awk -F'\t' 'NR>1 && $1!="config"{print $2"\t"$4}' "$MANIFEST" | sed "s#^$C/##" | LC_ALL=C sort)
+  printf '%s\n' "$list" > "$STATE_DIR/fingerprint.txt"
+  log "파일 $(printf '%s\n' "$list" | wc -l | tr -d ' ')개, fingerprint: $(printf '%s\n' "$list" | shasum -a 256 | cut -c1-16)"
+  log "목록: $STATE_DIR/fingerprint.txt (다른 사람 것과 diff 로 비교 가능)"
+}
+
+report() {
+  command -v python3 >/dev/null && python3 -I -c 'import sqlite3' 2>/dev/null || die "report 에는 python3 가 필요합니다 (xcode-select --install)"
+  python3 -I "$SCRIPT_DIR/tools/civ5ko_report.py" "$A" "$CONFIG_DIR/cache"
 }
 
 case "$CMD" in
   check) DEPOT=""; check ;;
   install) DEPOT=""; install ;;
+  reinstall) DEPOT=""; [ $DRY -eq 1 ] && die "reinstall 은 --dry-run 을 지원하지 않습니다. install --dry-run 으로 미리 보세요"
+             [ -f "$MANIFEST" ] && restore; install ;;
   verify) verify ;;
   restore) restore ;;
-  *) sed -n '2,9p' "$0"; exit 2 ;;
+  report) report ;;
+  fingerprint) fingerprint ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

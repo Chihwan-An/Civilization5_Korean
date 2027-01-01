@@ -20,6 +20,8 @@ Apple Silicon 맥 / Steam판 Civilization V를 한글로 바꿉니다. (M1 Pro, 
 
 되돌리기: `./civ5-ko.sh restore`
 
+DLC·확장팩 번역: 해당 DLC의 Windows depot을 받은 뒤 `./civ5-ko.sh reinstall`, 적용 확인은 `./civ5-ko.sh report` ([DETAILS.md](DETAILS.md#dlc확장팩-한글화))
+
 문제 해결, 바뀌는 파일, 멀티플레이 관련 내용은 [DETAILS.md](DETAILS.md)를 참고하세요.
 
 ## 출처
